@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Avalanche Contract Interface</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Ethers.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.7.0/ethers.umd.min.js"></script>
+    
+    <style>
+        .animate-spin {
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+        .toast {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: #1f2937;
+            color: white;
+            padding: 16px;
+            border-radius: 8px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+            display: none;
+            z-index: 1000;
+            animation: slideIn 0.3s ease-out;
+        }
+        @keyframes slideIn {
+            from {
+                transform: translateX(100%);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+        .toast.show { display: block; }
+        .toast.success { background: #10b981; }
+        .toast.error { background: #ef4444; }
+    </style>
+</head>
+<body class="bg-gray-50 p-4">
+    <div class="container mx-auto max-w-6xl">
+        <!-- Header Section -->
+        <div class="bg-white rounded-lg shadow-sm p-6 mb-6">
+            <h1 class="text-3xl font-bold text-gray-900 mb-4">Avalanche Contract Interface</h1>
+            
+            <!-- Connection Status -->
+            <div class="flex items-center gap-4 mb-4">
+                <div id="connectionStatus" class="flex items-center gap-2">
+                    <span class="w-3 h-3 bg-red-500 rounded-full" id="statusIndicator"></span>
+                    <span id="statusText" class="text-sm text-gray-600">Not Connected</span>
+                </div>
+                <button id="connectWallet" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition">
+                    Connect Wallet
+                </button>
+            </div>
+            
+            <!-- Wallet Info -->
+            <div id="walletInfo" class="hidden">
+                <p class="text-sm text-gray-600">
+                    Account: <span id="accountAddress" class="font-mono bg-gray-100 px-2 py-1 rounded"></span>
+                </p>
+                <p class="text-sm text-gray-600 mt-1">
+                    Network: <span id="networkName" class="font-mono bg-gray-100 px-2 py-1 rounded"></span>
+                </p>
+            </div>
+            
+            <!-- Contract Address Input -->
+            <div class="mt-4">
+                <label class="block text-sm font-medium text-gray-700 mb-2">Contract Address</label>
+                <div class="flex gap-2">
+                    <input 
+                        type="text" 
+                        id="contractAddress" 
+                        placeholder="0x..." 
+                        class="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <button id="loadContract" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition">
+                        Load Contract
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Contract Methods Section -->
+        <div id="contractInterface" class="hidden">
+            <div class="bg-white rounded-lg shadow-sm p-6 mb-6">
+                <h2 class="text-xl font-semibold mb-4">Contract Methods</h2>
+                <div id="methodsContainer" class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                    <!-- Methods will be dynamically added here -->
+                </div>
+            </div>
+        </div>
+
+        <!-- Transaction History -->
+        <div id="transactionHistory" class="bg-white rounded-lg shadow-sm p-6 hidden">
+            <h2 class="text-xl font-semibold mb-4">Transaction History</h2>
+            <div id="transactionsList" class="space-y-2 max-h-64 overflow-y-auto">
+                <!-- Transactions will be listed here -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast">
+        <div id="toastMessage"></div>
+    </div>
+
+    <script>
+        // Avalanche Testnet Configuration
+        const AVALANCHE_TESTNET_CONFIG = {
+            chainId: '0xa869', // 43113 in hex
+            chainName: 'Avalanche Fuji C-Chain',
+            nativeCurrency: {
+                name: 'AVAX',
+                symbol: 'AVAX',
+                decimals: 18
+            },
+            rpcUrls: ['https://api.avax-test.network/ext/bc/C/rpc'],
+            blockExplorerUrls: ['https://testnet.snowtrace.io/']
+        };
+
+        // State management
+        let state = {
+            provider: null,
+            signer: null,
+            contract: null,
+            account: null,
+            transactions: [],
+            methodInputs: {},
+            methodResults: {}
+        };
+
+        // Toast notification system
+        function showToast(message, type = 'info') {
+            const toast = document.getElementById('toast');
+            const toastMessage = document.getElementById('toastMessage');
+            
+            toast.className = `toast show ${type}`;
+            toastMessage.textContent = message;
+            
+            setTimeout(() => {
+                toast.classList.remove('show');
+            }, 3000);
+        }
+
+        // Connect to wallet and switch to Avalanche Testnet
+        async function connectWallet() {
+            try {
+                if (!window.ethereum) {
+                    showToast('Please install MetaMask or another Web3 wallet!', 'error');
+                    return;
+                }
+
+                // Request account access
+                const accounts = await window.ethereum.request({ 
+                    method: 'eth_requestAccounts' 
+                });
+                
+                state.account = accounts[0];
+                
+                // Check current network
+                const chainId = await window.ethereum.request({ 
+                    method: 'eth_chainId' 
+                });
+                
+                // Switch to Avalanche Testnet if not already on it
+                if (chainId !== AVALANCHE_TESTNET_CONFIG.chainId) {
+                    try {
+                        await window.ethereum.request({
+                            method: 'wallet_switchEthereumChain',
+                            params: [{ chainId: AVALANCHE_TESTNET_CONFIG.chainId }],
+                        });
+                    } catch (switchError) {
+                        // This error code indicates that the chain has not been added to MetaMask
+                        if (switchError.code === 4902) {
+                            try {
+                                await window.ethereum.request({
+                                    method: 'wallet_addEthereumChain',
+                                    params: [AVALANCHE_TESTNET_CONFIG],
+                                });
+                            } catch (addError) {
+                                showToast('Failed to add Avalanche Testnet', 'error');
+                                return;
+                            }
+                        } else {
+                            showToast('Failed to switch network', 'error');
+                            return;
+                        }
+                    }
+                }
+
+                // Create provider and signer
+                state.provider = new ethers.BrowserProvider(window.ethereum);
+                state.signer = await state.provider.getSigner();
+                
+                updateConnectionStatus(true);
+                showToast('Connected to Avalanche Testnet!', 'success');
+                
+                // Show contract interface section
+                document.getElementById('contractInterface').classList.remove('hidden');
+                
+            } catch (error) {
+                console.error('Connection error:', error);
+                showToast('Failed to connect: ' + error.message, 'error');
+            }
+        }
+
+        // Update connection status UI
+        function updateConnectionStatus(connected) {
+            const statusIndicator = document.getElementById('statusIndicator');
+            const statusText = document.getElementById('statusText');
+            const walletInfo = document.getElementById('walletInfo');
+            const connectButton = document.getElementById('connectWallet');
+            
+            if (connected) {
+                statusIndicator.className = 'w-3 h-3 bg-green-500 rounded-full';
+                statusText.textContent = 'Connected';
+                walletInfo.classList.remove('hidden');
+                connectButton.textContent = 'Connected';
+                connectButton.classList.add('bg-green-600', 'hover:bg-green-700');
+                connectButton.classList.remove('bg-blue-600', 'hover:bg-blue-700');
+                
+                document.getElementById('accountAddress').textContent = 
+                    state.account ? `${state.account.slice(0, 6)}...${state.account.slice(-4)}` : '';
+                document.getElementById('networkName').textContent = 'Avalanche Fuji Testnet';
+            } else {
+                statusIndicator.className = 'w-3 h-3 bg-red-500 rounded-full';
+                statusText.textContent = 'Not Connected';
+                walletInfo.classList.add('hidden');
+                connectButton.textContent = 'Connect Wallet';
+                connectButton.classList.remove('bg-green-600', 'hover:bg-green-700');
+                connectButton.classList.add('bg-blue-600', 'hover:bg-blue-700');
+            }
+        }
+
+        // Load contract with minimal ABI (we'll enhance this based on actual contract)
+        async function loadContract() {
+            const contractAddress = document.getElementById('contractAddress').value;
+            
+            if (!contractAddress) {
+                showToast('Please enter a contract address', 'error');
+                return;
+            }
+            
+            if (!state.signer) {
+                showToast('Please connect your wallet first', 'error');
+                return;
+            }
+            
+            try {
+                // For demonstration, using a minimal ABI
+                // In production, you would fetch the actual ABI
+                const minimalABI = [
+                    "function owner() view returns (address)",
+                    "function paused() view returns (bool)",
+                    "function pause()",
+                    "function unpause()",
+                    "function createToken(tuple(string name, string symbol, uint256 initialSupply, address recipient) params) payable",
+                    "function getTokensByCreator(address creator) view returns (address[])",
+                    "function getTotalTokens() view returns (uint256)",
+                    "function DEPLOYMENT_FEE() view returns (uint256)",
+                    "function MAX_TOKENS_PER_CREATOR() view returns (uint256)"
+                ];
+                
+                state.contract = new ethers.Contract(contractAddress, minimalABI, state.signer);
+                
+                showToast('Contract loaded successfully!', 'success');
+                document.getElementById('transactionHistory').classList.remove('hidden');
+                
+                // Display contract methods
+                displayContractMethods();
+                
+            } catch (error) {
+                console.error('Failed to load contract:', error);
+                showToast('Failed to load contract: ' + error.message, 'error');
+            }
+        }
+
+        // Display contract methods dynamically
+        function displayContractMethods() {
+            const container = document.getElementById('methodsContainer');
+            container.innerHTML = '';
+            
+            // Sample methods for demonstration
+            const methods = [
+                { name: 'owner', type: 'read', params: [] },
+                { name: 'paused', type: 'read', params: [] },
+                { name: 'getTotalTokens', type: 'read', params: [] },
+                { name: 'DEPLOYMENT_FEE', type: 'read', params: [] },
+                { name: 'pause', type: 'write', params: [] },
+                { name: 'unpause', type: 'write', params: [] }
+            ];
+            
+            methods.forEach(method => {
+                const methodCard = createMethodCard(method);
+                container.appendChild(methodCard);
+            });
+        }
+
+        // Create method card UI
+        function createMethodCard(method) {
+            const card = document.createElement('div');
+            card.className = 'bg-gray-50 rounded-lg p-4 border border-gray-200';
+            
+            const badgeColor = method.type === 'read' ? 'bg-blue-100 text-blue-800' : 'bg-orange-100 text-orange-800';
+            
+            card.innerHTML = `
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="font-semibold text-gray-900">${method.name}</h3>
+                    <span class="px-2 py-1 text-xs font-medium rounded ${badgeColor}">
+                        ${method.type.toUpperCase()}
+                    </span>
+                </div>
+                <div id="${method.name}-inputs" class="space-y-2 mb-3">
+                    <!-- Input fields will go here if needed -->
+                </div>
+                <button 
+                    onclick="executeMethod('${method.name}', ${method.type === 'write'})"
+                    class="w-full px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition text-sm"
+                >
+                    Execute
+                </button>
+                <div id="${method.name}-result" class="mt-3 hidden">
+                    <div class="text-xs text-gray-600">Result:</div>
+                    <div class="bg-white rounded p-2 mt-1 text-xs font-mono break-all"></div>
+                </div>
+            `;
+            
+            return card;
+        }
+
+        // Execute contract method
+        async function executeMethod(methodName, isWrite) {
+            if (!state.contract) {
+                showToast('No contract loaded', 'error');
+                return;
+            }
+            
+            try {
+                let result;
+                
+                if (isWrite) {
+                    // For write operations
+                    const tx = await state.contract[methodName]();
+                    
+                    // Add to transaction history
+                    addTransaction({
+                        hash: tx.hash,
+                        method: methodName,
+                        status: 'pending',
+                        timestamp: Date.now()
+                    });
+                    
+                    showToast(`Transaction submitted: ${tx.hash.slice(0, 10)}...`, 'info');
+                    
+                    // Wait for confirmation
+                    const receipt = await tx.wait();
+                    
+                    // Update transaction status
+                    updateTransactionStatus(tx.hash, 'confirmed');
+                    
+                    showToast(`${methodName} executed successfully!`, 'success');
+                    result = receipt;
+                } else {
+                    // For read operations
+                    result = await state.contract[methodName]();
+                    showToast(`${methodName} query successful`, 'success');
+                }
+                
+                // Display result
+                displayMethodResult(methodName, result);
+                
+            } catch (error) {
+                console.error('Method execution failed:', error);
+                showToast(`Failed to execute ${methodName}: ${error.message}`, 'error');
+            }
+        }
+
+        // Display method result
+        function displayMethodResult(methodName, result) {
+            const resultDiv = document.getElementById(`${methodName}-result`);
+            if (resultDiv) {
+                resultDiv.classList.remove('hidden');
+                const resultContent = resultDiv.querySelector('.font-mono');
+                if (resultContent) {
+                    if (typeof result === 'object') {
+                        resultContent.textContent = JSON.stringify(result, null, 2);
+                    } else {
+                        resultContent.textContent = result.toString();
+                    }
+                }
+            }
+        }
+
+        // Add transaction to history
+        function addTransaction(tx) {
+            state.transactions.unshift(tx);
+            updateTransactionsList();
+        }
+
+        // Update transaction status
+        function updateTransactionStatus(hash, status) {
+            const tx = state.transactions.find(t => t.hash === hash);
+            if (tx) {
+                tx.status = status;
+                updateTransactionsList();
+            }
+        }
+
+        // Update transactions list UI
+        function updateTransactionsList() {
+            const list = document.getElementById('transactionsList');
+            
+            if (state.transactions.length === 0) {
+                list.innerHTML = '<p class="text-gray-500 text-sm">No transactions yet</p>';
+                return;
+            }
+            
+            list.innerHTML = state.transactions.map(tx => `
+                <div class="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                    <div class="flex items-center gap-2">
+                        ${tx.status === 'pending' ? 
+                            '<svg class="animate-spin h-4 w-4 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>' :
+                            tx.status === 'confirmed' ?
+                            '<svg class="h-4 w-4 text-green-500" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"></path></svg>' :
+                            '<svg class="h-4 w-4 text-red-500" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clip-rule="evenodd"></path></svg>'
+                        }
+                        <span class="font-medium text-sm">${tx.method}</span>
+                    </div>
+                    <div class="text-right">
+                        <div class="text-xs text-gray-500">
+                            ${new Date(tx.timestamp).toLocaleTimeString()}
+                        </div>
+                        <a href="https://testnet.snowtrace.io/tx/${tx.hash}" target="_blank" class="text-xs text-blue-600 hover:underline">
+                            ${tx.hash.slice(0, 10)}...
+                        </a>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        // Event listeners
+        document.getElementById('connectWallet').addEventListener('click', connectWallet);
+        document.getElementById('loadContract').addEventListener('click', loadContract);
+
+        // Listen for account changes
+        if (window.ethereum) {
+            window.ethereum.on('accountsChanged', (accounts) => {
+                if (accounts.length === 0) {
+                    updateConnectionStatus(false);
+                    state.account = null;
+                    state.signer = null;
+                } else {
+                    state.account = accounts[0];
+                    connectWallet();
+                }
+            });
+
+            window.ethereum.on('chainChanged', () => {
+                window.location.reload();
+            });
+        }
+
+        // Initialize UI
+        updateConnectionStatus(false);
+    </script>
+</body>
+</html>
